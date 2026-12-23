@@ -278,10 +278,12 @@ Live tests currently verify:
 - the seven-day meal-planning endpoint;
 - custom image-upload signature generation;
 - copy, GET, ingredient PATCH, instruction PATCH, and DELETE for a temporary
-  customer recipe.
+  customer recipe;
+- creation of a complete new customer recipe, and its removal.
 
-The mutation test uses official recipe `r460132` as a stable source, creates a
-temporary private copy, and removes it in `finally`.
+The copy test uses official recipe `r460132` as a stable source, creates a
+temporary private copy, and removes it in `finally`. The creation test removes
+its recipe the same way.
 
 ## GitHub Actions monitoring
 
@@ -416,8 +418,8 @@ This mirrors Cookidoo's “copy to my recipes” operation.
 
 ## Customer recipe object
 
-Customer recipes use the `created-recipes` API. The complete update structure
-contains:
+Customer recipes use the `created-recipes` API. These are the fields that can be
+updated:
 
 ```json
 {
@@ -445,7 +447,19 @@ The web editor uses safe partial PATCH requests:
 - `{"ingredients": [...]}` replaces only ingredients;
 - `{"image": "...", "isImageOwnedByUser": true}` attaches an uploaded image.
 
-Prefer partial PATCH for edits so unrelated recipe fields are preserved.
+Since December 2026 Cookidoo enforces these rules for every PATCH:
+
+- Send one field at a time. Only `prepTime` + `totalTime`,
+  `image` + `isImageOwnedByUser`, and `workStatus` + `isImageOwnedByUser` are
+  known to work together. Other combinations tested, including the complete
+  structure, return `400` with code `clientError`.
+- A recipe refuses changes for about two seconds after it is created or copied,
+  with the same `clientError`.
+- The account may send 20 changes per minute, refused ones included. After that
+  Cookidoo returns `429` with `Retry-After`.
+
+Always go through `CookidooService._patch_custom_recipe`, which handles the last
+two.
 
 Primary customer-recipe endpoints:
 
