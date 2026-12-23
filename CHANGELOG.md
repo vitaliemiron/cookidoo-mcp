@@ -6,6 +6,14 @@ The format is based on [Keep a
 Changelog](https://keepachangelog.com/en/1.1.0/), and releases follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1](https://github.com/vitaliemiron/cookidoo-mcp/compare/v1.2.0...v1.2.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* save and edit custom recipes under Cookidoo's new update rules ([#40](https://github.com/vitaliemiron/cookidoo-mcp/issues/40)) ([05aa792](https://github.com/vitaliemiron/cookidoo-mcp/commit/05aa792e4f2d6d39bd8785a8da2de3e84bbcc7f8))
+* verify TLS certificates when connecting to Cookidoo ([#38](https://github.com/vitaliemiron/cookidoo-mcp/issues/38)) ([952ca9a](https://github.com/vitaliemiron/cookidoo-mcp/commit/952ca9aaf01c18bcd0dcc3b51b29b74ebf3b9081))
+
 ## [1.2.0](https://github.com/vitaliemiron/cookidoo-mcp/compare/v1.1.1...v1.2.0) (2026-07-29)
 
 
