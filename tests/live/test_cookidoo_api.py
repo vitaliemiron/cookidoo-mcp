@@ -164,3 +164,40 @@ def test_custom_recipe_copy_patch_and_delete(
             cookidoo.run(
                 cookidoo.api.remove_custom_recipe(created_recipe_id)
             )
+
+
+def test_new_custom_recipe_is_saved_completely(
+    cookidoo: LiveCookidooContext,
+) -> None:
+    if os.getenv("COOKIDOO_LIVE_MUTATIONS") != "1":
+        pytest.skip(
+            "Set COOKIDOO_LIVE_MUTATIONS=1 to test temporary recipe writes"
+        )
+
+    created_recipe_id: str | None = None
+    try:
+        created_recipe_id = cookidoo.run(
+            cookidoo.service.create_custom_recipe(
+                name="Temporary Cookidoo API test",
+                ingredients=["1 g salt"],
+                steps=["Temporary API test. Do not cook."],
+                servings=3,
+                prep_time=10,
+                total_time=15,
+                hints=["Temporary hint"],
+            )
+        )
+        fetched = cookidoo.run(
+            cookidoo.api.get_custom_recipe(created_recipe_id)
+        )
+        assert fetched.name == "Temporary Cookidoo API test"
+        assert fetched.ingredients == ["1 g salt"]
+        assert fetched.instructions == ["Temporary API test. Do not cook."]
+        assert fetched.serving_size == 3
+        assert fetched.active_time == 600
+        assert fetched.total_time == 900
+    finally:
+        if created_recipe_id is not None:
+            cookidoo.run(
+                cookidoo.api.remove_custom_recipe(created_recipe_id)
+            )

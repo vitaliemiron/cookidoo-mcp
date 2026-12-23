@@ -31,6 +31,11 @@ CLOUDINARY_UPLOAD_URL = (
     "https://api-eu.cloudinary.com/v1_1/vorwerk-users-gc/image/upload"
 )
 MAX_CUSTOM_RECIPE_IMAGE_BYTES = 10 * 1024 * 1024
+# Cookidoo refuses changes for about two seconds after a recipe is created, so a
+# refused change is sent again after these pauses (in seconds).
+RECIPE_NOT_READY_DELAYS = (1, 2, 4)
+# Cookidoo accepts 20 recipe changes per minute and says how long to wait.
+MAX_RATE_LIMIT_WAIT_SECONDS = 60
 DEFAULT_COOKIDOO_COUNTRY = "ro"
 DEFAULT_COOKIDOO_LANGUAGE = "en"
 
@@ -130,6 +135,16 @@ async def resolve_cookidoo_localization(
         f"Cookidoo does not support country {country!r}. Set "
         "COOKIDOO_COUNTRY to a supported two-letter Cookidoo country code."
     )
+
+
+def _error_code(response_text: str) -> str | None:
+    """Return the ``code`` of a Cookidoo JSON error, if there is one."""
+
+    try:
+        payload = json.loads(response_text)
+    except json.JSONDecodeError:
+        return None
+    return payload.get("code") if isinstance(payload, dict) else None
 
 
 def load_cookidoo_credentials() -> tuple[str, str]:
@@ -747,41 +762,39 @@ class CookidooService:
                 if not recipe_id:
                     raise Exception("No recipe ID returned from creation")
 
-            # Step 2: Update recipe with ingredients
-            update_url = f"{base_url}/created-recipes/{locale}/{recipe_id}"
+            # Step 2: Fill in the recipe. Cookidoo rejects a PATCH that combines
+            # unrelated fields, so each group is sent on its own. A new recipe
+            # is already private and has no image.
+            changes: list[dict[str, Any]] = [
+                {
+                    "ingredients": [
+                        ingredient_to_api(ingredient) for ingredient in ingredients
+                    ]
+                },
+                {"instructions": [step_to_api(step) for step in steps]},
+                {"tools": ["TM6"]},
+                {"yield": {"value": servings, "unitText": "portion"}},
+                # Convert minutes to seconds
+                {"prepTime": prep_time * 60, "totalTime": total_time * 60},
+            ]
+            if hints:
+                changes.append(
+                    {"hints": "\n".join(hints) if isinstance(hints, list) else hints}
+                )
 
-            # PATCH requires a complete recipe structure with ALL required fields
-            update_data = {
-                "name": name,
-                "image": None,  # Can be null or match pattern: ^((prod|nonprod)/img/customer-recipe/)?[A-Za-z0-9-_]{1,}.(bmp|jpe|jpeg|jpg|png)$
-                "isImageOwnedByUser": False,
-                "tools": ["TM6"],
-                "yield": {"value": servings, "unitText": "portion"},
-                "prepTime": prep_time * 60,  # Convert minutes to seconds
-                "cookTime": 0,
-                "totalTime": total_time * 60,  # Convert minutes to seconds
-                "ingredients": [
-                    ingredient_to_api(ingredient) for ingredient in ingredients
-                ],
-                "instructions": [step_to_api(step) for step in steps],
-                "hints": (
-                    "\n".join(hints)
-                    if hints and isinstance(hints, list)
-                    else (hints if hints else "")
-                ),
-                "workStatus": "PRIVATE",
-                "recipeMetadata": {"requiresAnnotationsCheck": False},
-            }
-
-            await asyncio.sleep(5)
-
-            async with api_session.patch(
-                update_url, json=update_data, headers=headers
-            ) as response:
-                response_text = await response.text()
-
-                if response.status not in [200, 204]:
-                    raise Exception(f"Failed to update recipe: {response_text}")
+            try:
+                for change in changes:
+                    await self._patch_custom_recipe(recipe_id, change)
+            except Exception as error:
+                # Don't leave a half-filled recipe in the account.
+                try:
+                    await self._api_client.remove_custom_recipe(recipe_id)
+                except Exception as cleanup_error:
+                    raise Exception(
+                        f"{error} The incomplete recipe {recipe_id} could not "
+                        "be removed; delete it in Cookidoo."
+                    ) from cleanup_error
+                raise
 
             return recipe_id
 
@@ -997,7 +1010,13 @@ class CookidooService:
         recipe_id: str,
         update_data: dict[str, Any],
     ) -> None:
-        """Apply the same partial PATCH used by Cookidoo's recipe editor."""
+        """Apply the same partial PATCH used by Cookidoo's recipe editor.
+
+        Send one field, or one pair the editor sends together, per call:
+        Cookidoo rejects other combinations with an unspecific ``clientError``.
+        It answers the same while a new recipe is not ready yet, so that error
+        is retried briefly. A rate-limited change is retried once.
+        """
 
         if not self._api_client or not self._session:
             raise Exception("Not authenticated. Please call login() first.")
@@ -1012,17 +1031,36 @@ class CookidooService:
             "Content-Type": "application/json",
         }
 
-        async with self._api_client._session.patch(
-            update_url,
-            json=update_data,
-            headers=headers,
-        ) as response:
-            response_text = await response.text()
-            if response.status not in [200, 204]:
+        not_ready_delays = iter(RECIPE_NOT_READY_DELAYS)
+        rate_limit_retried = False
+        while True:
+            async with self._api_client._session.patch(
+                update_url,
+                json=update_data,
+                headers=headers,
+            ) as response:
+                status = response.status
+                response_text = await response.text()
+                retry_after = response.headers.get("Retry-After", "")
+
+            if status in (200, 204):
+                return
+
+            delay: int | None = None
+            if status == 400 and _error_code(response_text) == "clientError":
+                delay = next(not_ready_delays, None)
+            elif status == 429 and not rate_limit_retried:
+                rate_limit_retried = True
+                wait = int(retry_after) if retry_after.isdecimal() else None
+                if wait is not None and wait <= MAX_RATE_LIMIT_WAIT_SECONDS:
+                    delay = wait + 1
+
+            if delay is None:
                 raise Exception(
                     f"Failed to update custom recipe. "
-                    f"Status: {response.status}, Error: {response_text}"
+                    f"Status: {status}, Error: {response_text}"
                 )
+            await asyncio.sleep(delay)
 
     @property
     def api_client(self) -> Optional[Cookidoo]:
